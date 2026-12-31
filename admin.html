@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>NULL:Σ Admin</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{background:#000;color:#c3c8cf;font:16px/1.5 system-ui,sans-serif;max-width:34rem;margin:auto;padding:1rem;overflow-wrap:anywhere}
+h1,h2,b{color:#f4f6f8;font-weight:500}
+button,input,a{font:inherit;color:#f4f6f8;background:#000;border:1px solid #6d737c;padding:.55rem .8rem;margin:.2rem}
+input{width:100%;margin:.3rem 0}
+code{display:block;padding:.6rem;border:1px solid #272b31}
+pre{white-space:pre-wrap}
+.card{border-top:1px solid #272b31;padding:.7rem 0}
+#note{position:sticky;top:0;background:#171a1f;padding:.5rem}
+#note:empty{display:none}
+</style>
+</head>
+<body>
+<h1>NULL:Σ Admin</h1>
+<p id="note" role="status"></p>
+<nav id="nav"></nav>
+<div id="view"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.js"></script>
+<script src="config.js"></script>
+<script>
+const $ = id => document.getElementById(id), view = $('view');
+const say = t => $('note').textContent = t;
+const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+const el = (tag, text = '', fn) => { const e = document.createElement(tag); e.textContent = text; if (fn) e.onclick = fn; return e; };
+const btn = (t, fn) => el('button', t, fn);
+const card = (...kids) => { const d = el('div'); d.className = 'card'; d.append(...kids); view.append(d); return d; };
+const check = r => { if (r.error) { say(r.error.message); throw r.error; } return r.data; };
+const when = t => new Date(t).toLocaleString();
+let tab;
+const act = async p => { const { error } = await p; say(error ? error.message : 'Done.'); if (!error) tab(); };
+const names = async () => Object.fromEntries(check(await db.from('members').select('id,username')).map(m => [m.id, m.username]));
+
+const actions = (id, m) => [
+  m.status === 'active' ? ['Suspend', 'suspended'] : ['Restore', 'active'],
+  ['Ban', 'banned'], m.muted ? ['Unmute', 'unmute'] : ['Mute', 'mute'],
+  ['Sign out', 'signout'], ['Remove', 'remove']
+].map(([t, a]) => btn(t, () => { if (confirm(t + '?' + (a === 'remove' ? ' This cannot be undone.' : ''))) act(db.rpc('admin_member', {who: id, act: a})); }));
+
+async function members() {
+  const rows = check(await db.from('members').select('id,username,role,status,muted').order('username'));
+  const wants = new Set(check(await db.from('removal_requests').select('member')).map(r => r.member));
+  rows.sort((a, b) => wants.has(b.id) - wants.has(a.id));
+  const q = el('input'), list = el('div');
+  q.placeholder = 'Search username';
+  const draw = () => list.replaceChildren(...rows.filter(m => m.username.includes(q.value.toUpperCase())).map(m => {
+    const d = el('div'); d.className = 'card';
+    d.append(el('b', m.username), el('p', `${m.role} · ${m.status}${m.muted ? ' · muted' : ''}${wants.has(m.id) ? ' · ASKS TO BE REMOVED' : ''}`));
+    if (m.role !== 'admin' && m.status !== 'removed') d.append(...actions(m.id, m));
+    return d;
+  }));
+  q.oninput = draw; view.append(q, list); draw();
+}
+async function reports() {
+  const rows = check(await db.from('reports').select('*').order('resolved').order('id', {ascending: false}).limit(100));
+  const n = await names();
+  if (!rows.length) view.append(el('p', 'No reports.'));
+  rows.forEach(r => {
+    const d = card(el('b', `${n[r.reported] || '?'} reported by ${n[r.reporter] || '?'}`),
+      el('p', `${r.source === 'public' ? 'Public message' : 'Written by the reporter (unverified)'} · ${when(r.created_at)}${r.resolved ? ' · resolved' : ''}`),
+      el('pre', r.evidence || ''));
+    if (r.reported) d.append(...actions(r.reported, {status: 'active'}));
+    d.append(btn('Resolve', () => act(db.from('reports').update({resolved: true}).eq('id', r.id))),
+      btn('Delete report', () => { if (confirm('Delete this evidence?')) act(db.from('reports').delete().eq('id', r.id)); }));
+  });
+}
+async function chat() {
+  const i = el('input'); i.maxLength = 490; i.placeholder = 'Official announcement (lasts 5 minutes)';
+  view.append(i, btn('Publish', () => { if (i.value.trim()) act(db.from('messages').insert({body: '📢 ' + i.value.trim(), announcement: true})); }));
+  check(await db.from('messages').select('id,body,members(username)').order('id', {ascending: false}).limit(100))
+    .forEach(m => card(el('b', m.members.username), el('p', m.body), btn('Delete', () => act(db.from('messages').delete().eq('id', m.id)))));
+}
+async function invites() {
+  const rows = check(await db.from('invites').select('id,created_by,expires_at').is('used_at', null).eq('revoked', false).gt('expires_at', new Date().toISOString()));
+  const n = await names();
+  const pw = el('input'); pw.type = 'password'; pw.placeholder = 'New invitation password (10+)'; pw.autocomplete = 'new-password';
+  view.append(pw, btn('Change invitation password', () => pw.value.length < 10 ? say('Use at least 10 characters.') : act(db.rpc('set_gate', {p: pw.value}))),
+    el('h2', `Unused links: ${rows.length}`),
+    btn('Revoke all', () => { if (confirm('Revoke all unused links?')) act(db.from('invites').update({revoked: true}).is('used_at', null)); }));
+  rows.forEach(r => card(el('p', `By ${n[r.created_by] || 'setup'} · expires ${when(r.expires_at)}`),
+    btn('Revoke', () => act(db.from('invites').update({revoked: true}).eq('id', r.id)))));
+}
+async function controls() {
+  const s = check(await db.from('settings').select('registration,paused,maintenance,slow_seconds').single());
+  const set = v => act(db.from('settings').update(v).eq('one', true));
+  [['registration', 'Registration'], ['paused', 'Chat paused'], ['maintenance', 'Maintenance mode']]
+    .forEach(([k, label]) => card(btn(`${label}: ${s[k] ? 'ON' : 'OFF'} (tap to change)`, () => set({[k]: !s[k]}))));
+  const n = el('input'); n.type = 'number'; n.value = s.slow_seconds;
+  card(el('p', 'Slow mode: seconds between public messages'), n,
+    btn('Save', () => set({slow_seconds: Math.max(0, Math.min(300, Math.round(+n.value) || 0))})));
+  card(el('h2', 'Emergency'),
+    btn('LOCK DOWN', () => { if (confirm('Close the network, sign members out and revoke all invitations?')) act(db.rpc('admin_lockdown', {lock: true})); }),
+    btn('Lift lockdown', () => act(db.rpc('admin_lockdown', {lock: false}))));
+}
+async function security() {
+  const s = check(await db.rpc('admin_status'));
+  const log = check(await db.from('events').select('at,what').order('id', {ascending: false}).limit(30));
+  card(el('p', `Active members: ${s.members}`), el('p', `Live messages: ${s.messages}`), el('p', `Open reports: ${s.reports}`),
+    el('p', s.overdue ? `WARNING: ${s.overdue} expired messages not deleted` : 'Message clean-up: OK'));
+  view.append(el('h2', 'Your logins'), btn('Sign out my other devices', () => act(db.auth.signOut({scope: 'others'}))));
+  const last = +localStorage.getItem('adminSeen') || 0;
+  s.sessions.forEach(x => card(el('p', `${Date.parse(x.created_at) > last ? 'NEW · ' : ''}${when(x.created_at)} · ${x.ip || '?'}`), el('p', x.user_agent || '')));
+  localStorage.setItem('adminSeen', Date.now());
+  view.append(el('h2', 'Security log'));
+  log.forEach(e => card(el('p', `${when(e.at)} · ${e.what}`)));
+}
+
+function start() {
+  say(''); view.replaceChildren();
+  const pages = {Members: members, Reports: reports, Chat: chat, Invites: invites, Controls: controls, Security: security};
+  Object.entries(pages).forEach(([t, fn]) => $('nav').append(btn(t, () => { say(''); tab = () => { view.replaceChildren(); fn(); }; tab(); })));
+  $('nav').append(btn('Main site', () => location.href = './'));
+  $('nav').firstChild.click();
+}
+async function gate() {
+  const { data: { session } } = await db.auth.getSession();
+  if (!session) { const a = el('a', 'Log in on the main site, then come back'); a.href = './'; return view.append(a); }
+  const { data: me } = await db.from('members').select('role,status').eq('id', session.user.id).maybeSingle();
+  if (me?.role !== 'admin' || me.status !== 'active') return view.append(el('p', 'Not allowed.'));
+  if (check(await db.auth.mfa.getAuthenticatorAssuranceLevel()).currentLevel === 'aal2') return start();
+  const f = check(await db.auth.mfa.listFactors());
+  let id = f.totp[0]?.id;
+  if (!id) {
+    for (const x of f.all) if (x.status === 'unverified') await db.auth.mfa.unenroll({factorId: x.id});
+    const d = check(await db.auth.mfa.enroll({factorType: 'totp'}));
+    id = d.id;
+    const a = el('a', 'Open in authenticator app'); a.href = d.totp.uri;
+    view.append(el('p', 'Set up two-factor login. Add this key to your authenticator app, and keep a private copy:'), el('code', d.totp.secret), a);
+  }
+  const code = el('input'); code.inputMode = 'numeric'; code.maxLength = 6; code.placeholder = '6-digit code'; code.autocomplete = 'one-time-code';
+  view.append(code, btn('Verify', async () => {
+    const { error } = await db.auth.mfa.challengeAndVerify({factorId: id, code: code.value.trim()});
+    if (error) return say(error.message);
+    start();
+  }));
+}
+gate();
+</script>
+</body>
+</html>
