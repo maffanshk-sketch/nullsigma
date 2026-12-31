@@ -115,7 +115,7 @@ $('pick').innerHTML = hair.map((_, i) => `<label><input type="radio" name="a" va
 
 function row(m) {
   const li = document.createElement('li');
-  li.dataset.end = Date.parse(m.expires_at);
+  li.dataset.end = Date.parse(m.expires_at); li.dataset.id = m.id; li.dataset.from = m.sender;
   li.innerHTML = avatar(m.members.avatar) + '<div><b></b><p></p></div>';
   li.querySelector('b').textContent = m.members.role === 'admin' ? 'NULL:Σ (Admin)' : m.members.username;
   li.querySelector('p').textContent = m.body;
@@ -124,7 +124,7 @@ function row(m) {
 async function load() {
   const mine = ++turn;
   const [msgs, st] = await Promise.all([
-    db.from('messages').select('id,body,expires_at,members(username,avatar,role)').order('id', {ascending: false}).limit(100),
+    db.from('messages').select('id,sender,body,expires_at,members(username,avatar,role)').order('id', {ascending: false}).limit(100),
     db.rpc('public_state')]);
   if (mine !== turn) return;
   if (msgs.error) return say('Cannot reach the chatroom.');
@@ -207,5 +207,6 @@ $('out').onclick = async () => { stop(); await db.auth.signOut(); show('home'); 
   enter();
 })();
 </script>
+<script src="stage3.js"></script>
 </body>
 </html>
